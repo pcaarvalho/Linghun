@@ -7,15 +7,18 @@ on:
 permissions:
   contents: read
 
+env:
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+
 jobs:
   verify:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        version: [main, fix]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -23,24 +26,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: corepack enable && corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Source of main, tests of the fix
-        if: matrix.version == 'main'
-        run: git checkout HEAD~2 -- packages/config/src/index.ts
-      - name: Config tests
+      - name: Whole suite, twice with the fix and twice with the source of main
         run: |
-          corepack pnpm vitest run packages/config > config.txt 2>&1 || true
-          grep -E "×|Tests |Test Files" config.txt
-          if [ "${{ matrix.version }}" = fix ]; then ! grep -E "× .*(shell key after|key from provider.env|preset provider)" config.txt; fi
-          if [ "${{ matrix.version }}" = main ]; then test "$(grep -cE "× .*(shell key after|key from provider.env|preset provider)" config.txt)" = 21; fi
-      - name: Whole suite, to compare main and fix
+          cat > "$RUNNER_TEMP/list.mjs" <<'E'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const r = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const t = r.testResults.flatMap((f) => f.assertionResults.map((a) => [f.name.replaceAll("\\", "/").split("/packages/").pop() + " > " + a.fullName, a.status]));
+          writeFileSync(process.argv[3], t.filter((x) => x[1] === "failed").map((x) => x[0]).sort().join("\n") + "\n");
+          console.log(process.argv[3], "passed", t.filter((x) => x[1] === "passed").length, "failed", t.filter((x) => x[1] === "failed").length);
+          if (t.length < 1000) process.exit(1);
+          E
+          BASE=$(git log --format=%H --grep="^fix(config): keep preset" -1)~1
+          for run in 1 2; do
+            git checkout -q HEAD -- packages/config/src/index.ts
+            corepack pnpm vitest run --reporter=json --outputFile=fix$run.json > /dev/null 2>&1 || true
+            node "$RUNNER_TEMP/list.mjs" fix$run.json fix$run.txt
+            git checkout -q "$BASE" -- packages/config/src/index.ts
+            corepack pnpm vitest run --reporter=json --outputFile=main$run.json > /dev/null 2>&1 || true
+            node "$RUNNER_TEMP/list.mjs" main$run.json main$run.txt
+          done
+          git checkout -q HEAD -- packages/config/src/index.ts
+      - name: Compare
         run: |
-          corepack pnpm vitest run > all.txt 2>&1 || true
-          grep -E "×|FAIL|Tests |Test Files" all.txt | sort -u | cut -c1-200 | head -120
+          export LC_ALL=C
+          sort -u main1.txt main2.txt > main-any.txt
+          comm -12 <(sort fix1.txt) <(sort fix2.txt) > fix-both.txt
+          comm -12 <(sort main1.txt) <(sort main2.txt) > main-both.txt
+          sort -u fix1.txt fix2.txt > fix-any.txt
+          echo "== fail with the fix in both runs and never on main"; comm -23 fix-both.txt main-any.txt | tee new.txt
+          echo "== fail on main in both runs and never with the fix"; comm -23 main-both.txt fix-any.txt | tee cured.txt
+          echo "cured: $(grep -cE 'shell key after|key from provider.env|preset provider that' cured.txt)"
+          test "$(grep -cE 'shell key after|key from provider.env|preset provider that' cured.txt)" = 21
+          test ! -s new.txt
       - name: Types
-        if: matrix.version == 'fix' && runner.os == 'Linux'
+        if: runner.os == 'Linux'
         run: corepack pnpm typecheck
