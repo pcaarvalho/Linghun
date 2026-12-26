@@ -1,0 +1,45 @@
+name: Verify preset provider keys (fork only)
+
+on:
+  push:
+    branches: [verify/preset-keys-names]
+
+permissions:
+  contents: read
+
+env:
+  NO_COLOR: "1"
+
+jobs:
+  repeat:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [fix, main]
+        n: [1, 2, 3, 4, 5]
+    name: ${{ matrix.version }} ${{ matrix.n }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: One TUI file, names of the failing tests
+        run: |
+          if [ "${{ matrix.version }}" = main ]; then git checkout -q HEAD~2 -- packages/config/src/index.ts; fi
+          git diff --stat HEAD
+          corepack pnpm vitest run packages/tui/src/index.test.ts --reporter=json --outputFile=r.json > /dev/null 2>&1 || true
+          node -e '
+            const r=JSON.parse(require("fs").readFileSync("r.json","utf8"));
+            const t=r.testResults.flatMap(f=>f.assertionResults);
+            console.log("TOTAL",t.length);
+            for (const a of t) if (a.status==="failed") console.log("FAIL "+a.fullName+" ## "+(a.failureMessages[0]||"").split("\n")[0].slice(0,120));
+          '
