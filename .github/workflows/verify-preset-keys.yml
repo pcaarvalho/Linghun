@@ -1,0 +1,46 @@
+name: Verify preset provider keys (fork only)
+
+on:
+  push:
+    branches: [verify/preset-provider-keys]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        version: [main, fix]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Source of main, tests of the fix
+        if: matrix.version == 'main'
+        run: git checkout HEAD~2 -- packages/config/src/index.ts
+      - name: Config tests
+        run: |
+          corepack pnpm vitest run packages/config > config.txt 2>&1 || true
+          grep -E "×|Tests |Test Files" config.txt
+          if [ "${{ matrix.version }}" = fix ]; then ! grep -E "× .*(shell key after|key from provider.env|preset provider)" config.txt; fi
+          if [ "${{ matrix.version }}" = main ]; then test "$(grep -cE "× .*(shell key after|key from provider.env|preset provider)" config.txt)" = 21; fi
+      - name: Whole suite, to compare main and fix
+        run: |
+          corepack pnpm vitest run > all.txt 2>&1 || true
+          grep -E "×|FAIL|Tests |Test Files" all.txt | sort -u | cut -c1-200 | head -120
+      - name: Types
+        if: matrix.version == 'fix' && runner.os == 'Linux'
+        run: corepack pnpm typecheck
